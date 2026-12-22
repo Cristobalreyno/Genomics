@@ -1,73 +1,100 @@
-# 🧬 Genomes Metadata Fetcher (Version 2.0)
+# Genomes Metadata Fetcher
 
-This Python script automates the retrieval and enrichment of genomic metadata for a bacterial genus from NCBI databases (Assembly and Datasets CLI).
+A Python command-line tool for exporting public NCBI assembly metadata to CSV and Excel.
+It combines Assembly summaries from Entrez Direct with Datasets reports, using the
+versioned assembly accession as the key. It does not download sequence files.
 
-## ⚙️ Key Features
+## Install
 
-- Queries all available genome assemblies for a specified genus from NCBI Assembly.
-- Retrieves extended metadata for each accession using the NCBI Datasets CLI (`fetch_datasets_metadata`).
-- Performs detailed XML parsing, including taxonomy, assembly type, sequencing methods, gene counts, GC content, ANI, CheckM, environmental source, and more.
-- Automatically exports results to `.csv` and optionally to `.xlsx` (if `openpyxl` is available).
-- Supports parallel processing with configurable thread count (`--max-workers`).
-- Automatically checks system dependencies (`esearch`, `efetch`, `datasets`) at runtime.
-- Logs errors and missing data in `error_log.txt` and `missing_metadata.log`.
-- Prevents file overwriting by generating unique filenames for outputs.
+Use a terminal with Conda on Linux or macOS. Clone the repository and enter its directory.
+If you already extracted the release archive, open its directory and skip this step.
 
-## 🧪 Requirements
+```sh
+git clone https://github.com/Cristobalreyno/Genomics.git
+cd Genomics
+```
 
-Python ≥ 3.8 (installed automatically with Conda), Conda (Anaconda or Miniconda), internet access, and the external tools Entrez Direct (`esearch`, `efetch`) and NCBI Datasets CLI (`datasets`).
+Create the environment once, then activate it in each new terminal:
 
-Quick Installation and Usage:  
-Place both the `Get_NCBI_genomes_metadata_V2.py` script and the `environment.yml` file in the same folder. Conda will install all the necessary libraries and tools, but you still need to run the main script to perform the metadata retrieval. Open a terminal in that folder and run:
-
-```bash
+```sh
 conda env create -f environment.yml
 conda activate get_ncbi_genomes_metadata
-cd ~
-wget https://ftp.ncbi.nlm.nih.gov/entrez/entrezdirect/edirect.tar.gz
-tar -xvzf edirect.tar.gz
-echo 'export PATH="${HOME}/edirect:$PATH"' >> ~/.bashrc
-source ~/.bashrc
+python Get_NCBI_genomes_metadata_V2.py --version
+python Get_NCBI_genomes_metadata_V2.py --check
 ```
 
-If you use zsh, replace `.bashrc` with `.zshrc` in the last command.  
-Verify that the following commands work (each should display a help message, not an error):
+The offline check prints the Python interpreter and command paths. If a tool is missing,
+check the active environment. For an existing installation, update it with
+`conda env update -n get_ncbi_genomes_metadata -f environment.yml` and repeat the check.
 
-```bash
-esearch -h
-efetch -h
-datasets --help
+The environment includes Python, pandas, xmltodict, openpyxl, Entrez Direct and
+the NCBI Datasets CLI. Package availability varies by platform. For manual setup,
+see [Entrez Direct](https://www.ncbi.nlm.nih.gov/books/NBK179288/) and
+[NCBI Datasets](https://www.ncbi.nlm.nih.gov/datasets/docs/v2/quickstarts/command-line-tools/).
+The pip requirements file covers Python dependencies only.
+
+## Offline checks
+
+Use Python 3.10 or later. If you already created the Conda environment, skip the
+first command. Tests use synthetic records in temporary directories. Expected
+error and warning messages come from failure cases. The final line should be `OK`.
+
+```sh
+python -m pip install -r requirements.txt
+python -m unittest discover -v
 ```
-With the environment activated and all dependencies installed, you can now run:
 
-## ▶ Usage
+These tests cover XML parsing, matching accessions, partial and total service
+failures, duplicate rows, and preservation of existing spreadsheets. They do
+not check network availability or the current NCBI response schema.
 
-```bash
-python Get_NCBI_genomes_metadata_V2.py <genus_name> --max-workers 8
+## Run
+
+```sh
+python Get_NCBI_genomes_metadata_V2.py Pantoea
 ```
 
-Example:
+The input is a genus name. The query uses the NCBI Organism field. The tool
+requests a report for each unique accession. Large queries may take time.
+The default is one worker. Use `--max-workers` responsibly and follow NCBI
+usage policies. Each external command has a 180-second timeout.
 
-```bash
-python Get_NCBI_genomes_metadata_V2.py Pantoea --max-workers 8
-```
-Replace `<genus_name>` with the genus you want to analyze. The script will produce output files in the same folder.
+## Interpret the output
 
-## 📁 Output Files
-- `genomes_metadata.csv`: main file with the combined metadata  
-- `genomes_metadata.xlsx`: Excel version (if `openpyxl` is available)  
-- `error_log.txt` and `missing_metadata.log`: log files with errors or accessions missing metadata
+Files are written in the current directory. If either table already exists,
+the next pair uses a numeric suffix such as `_1`.
 
-Notes: Conda is only used to install the libraries and tools required by the script. You still need to run the provided Python script to actually perform the metadata retrieval. You do not need to use GitHub unless you want to share or update the files.
+| File | Contents |
+| --- | --- |
+| `genomes_metadata.csv` | Assembly rows, report fields and `datasets_status` |
+| `genomes_metadata.xlsx` | Same table when openpyxl is available |
+| `error_log.txt` | Errors recorded during this run |
+| `missing_metadata.log` | Failed accessions and reasons, created only on failure |
 
-## 👨‍🔬 Author
+`ok` means a report matched the accession. Individual fields may still be empty.
+`missing` means no matching report was available or the request failed. A blank
+value is not evidence that a feature is absent. Review the logs before analysis.
 
-**Cristóbal Reyno**  
-PhD(c) in Applied Cellular and Molecular Biology – Universidad de La Frontera  
-Researcher in antimicrobial resistance in aquatic environments  
-📍 Temuco, Chile
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Export succeeded and all reports matched |
+| 1 | Dependency, retrieval, parsing or export error. Check logs and any partial outputs. |
+| 2 | Invalid command-line arguments. |
+| 3 | Tables exported with missing reports. Check the missing metadata log. |
 
-This script was developed as part of the author's doctoral thesis entitled  
-“Genomic characterization and virulence against Dictyostelium discoideum of multiple antibiotic-resistance (MAR) Pantoea strains isolated from the Villarrica Lake sediments (southern Chile).”*  
+## Changes in 2.1
 
-It is freely available for scientific and educational use.
+- Added `--check` for offline installation diagnostics and handled escaped XML metadata.
+- Corrected dependency filenames and added Entrez Direct to the environment.
+- Replaced shell command strings with argument lists and checked subprocess calls.
+- Added support for compact XML summaries and multiple BioProject references.
+- Preserved Assembly rows when no Datasets report matches. Added explicit status
+  and a nonzero exit code for incomplete enrichment. Scripts calling version 2.0
+  should check this change before upgrading.
+- Added offline regression tests.
+
+## Author and licence
+
+Cristóbal Reyno · Universidad de La Frontera, Temuco, Chile.
+Developed during doctoral research on freshwater bacterial genomics.
+See [LICENSE](LICENSE) for the GNU General Public License, version 3.

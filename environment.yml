@@ -1,0 +1,12 @@
+name: get_ncbi_genomes_metadata
+channels:
+  - conda-forge
+  - bioconda
+  - nodefaults
+dependencies:
+  - python>=3.10
+  - pandas>=1.5
+  - xmltodict>=0.12
+  - openpyxl>=3.1
+  - ncbi-datasets-cli
+  - entrez-direct
