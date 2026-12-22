@@ -89,7 +89,7 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(pd.read_excel("genomes_metadata.xlsx").gc_percent[0], 42)
 
     def test_all_enrichment_failed(self):
-        self.assertEqual(self.simulate("invalid JSON"), 2)
+        self.assertEqual(self.simulate("invalid JSON"), 3)
         row = pd.read_csv("genomes_metadata.csv").iloc[0]
         self.assertEqual((row.AssemblyAccession, row.datasets_status), ("TEST.1", "missing"))
         self.assertIn("TEST.1", Path("missing_metadata.log").read_text())
@@ -110,3 +110,34 @@ class MetadataTests(unittest.TestCase):
         with patch.object(app.shutil, "which", return_value=None):
             self.assertEqual(app.main(["Example"]), 1)
         self.assertFalse(Path("genomes_metadata.csv").exists())
+
+    def test_escaped_meta(self):
+        data = XML.replace("<Meta>", "<Meta>&lt;assembly-level&gt;draft&lt;/assembly-level&gt;").replace(
+            '<Stats><Stat category="size">123</Stat></Stats>', '')
+        self.assertEqual(app.parse_genomes(data)[0]["AssemblyLevel"], "draft")
+
+    def test_plain_text_stat(self):
+        data = XML.replace(' category="size"', '')
+        self.assertEqual(app.parse_genomes(data)[0]["AssemblyAccession"], "TEST.1")
+
+    def test_optional_fields_as_text(self):
+        data = XML.replace("<Meta>", "<Busco>none</Busco><Synonym>none</Synonym><Meta>")
+        self.assertEqual(app.parse_genomes(data)[0]["BuscoTotalCount"], "")
+
+    def test_check_is_offline_and_read_only(self):
+        with patch.object(app.shutil, "which", return_value="mock"), patch.object(
+                app, "run_tool") as run, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(app.main(["--check"]), 0)
+            run.assert_not_called()
+        self.assertFalse(list(Path.cwd().iterdir()))
+
+    def test_check_missing_tool(self):
+        buf = io.StringIO()
+        with patch.object(app.shutil, "which", side_effect=["a", None, "c"]), (
+                contextlib.redirect_stdout(buf)), contextlib.redirect_stderr(buf):
+            self.assertEqual(app.main(["--check"]), 1)
+        self.assertIn("efetch: NOT FOUND", buf.getvalue())
+
+    def test_null_counts(self):
+        result = app.parse_report({"annotation_info": {"stats": {"gene_counts": None}}}, "TEST.1")
+        self.assertIsNone(result["total_genes"])

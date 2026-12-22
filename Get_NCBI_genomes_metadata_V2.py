@@ -7,8 +7,6 @@ Description: Downloads and enriches genomic metadata from NCBI Assembly and Data
 """
 
 import subprocess
-import xmltodict
-import pandas as pd
 import json
 import logging
 import concurrent.futures
@@ -17,9 +15,56 @@ import sys
 import shutil
 import argparse
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 from xml.etree import ElementTree as ET
 
+try:
+    import xmltodict
+    import pandas as pd
+except ImportError as exc:
+    sys.exit(f"Cannot import Python dependencies ({exc}). Activate the Conda environment "
+             "or run python -m pip install -r requirements.txt.")
+
 logger = logging.getLogger(__name__)
+REQUIRED_TOOLS = ("esearch", "efetch", "datasets")
+
+
+def check_install():
+    """Inspect the active environment without contacting NCBI or creating files."""
+    print(f"Python {sys.version.split()[0]}: {sys.executable}")
+    print(f"pandas {pd.__version__}, xmltodict imported")
+    try:
+        import openpyxl
+        print(f"openpyxl {openpyxl.__version__}")
+    except ImportError:
+        print("openpyxl missing: CSV output only")
+    missing = []
+    for name in REQUIRED_TOOLS:
+        path = shutil.which(name)
+        print(f"{name}: {path or 'NOT FOUND'}")
+        if not path:
+            missing.append(name)
+    if missing:
+        print("Activate the environment created from environment.yml. "
+              "pip does not install Entrez Direct or NCBI Datasets.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def as_mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def parse_meta(value):
+    """Handle a nested Meta element or an escaped fragment of XML."""
+    if isinstance(value, str) and value.lstrip().startswith("<"):
+        try:
+            return as_mapping(xmltodict.parse("<Meta>" + value + "</Meta>")["Meta"])
+        except ExpatError:
+            logger.warning("Ignoring malformed optional Meta fragment")
+            return {}
+    return as_mapping(value)
+
 
 def setup_logger():
     logger.setLevel(logging.INFO)
@@ -67,7 +112,8 @@ def parse_genomes(xml_data):
         raise ValueError("NCBI reported an error in the summary batch")
     genomes_data = []
     for node in root.iter("DocumentSummary"):
-        genome = xmltodict.parse(ET.tostring(node))["DocumentSummary"]
+        genome = as_mapping(xmltodict.parse(ET.tostring(node))["DocumentSummary"])
+        meta = parse_meta(genome.get("Meta"))
         if not genome or not (genome.get("AssemblyAccession") or "").strip():
             raise ValueError("Missing assembly accession")
         project_list = (genome.get("GB_BioProjects") or {}).get("Bioproj") or []
@@ -92,12 +138,12 @@ def parse_genomes(xml_data):
             'BioSampleAccn': genome.get('BioSampleAccn', ''),
             'FtpPath_GenBank': genome.get('FtpPath_GenBank', ''),
             'FtpPath_RefSeq': genome.get('FtpPath_RefSeq', ''),
-            'Synonym_Genbank': (genome.get('Synonym') or {}).get('Genbank', ''),
-            'Synonym_RefSeq': (genome.get('Synonym') or {}).get('RefSeq', ''),
+            'Synonym_Genbank': as_mapping(genome.get('Synonym')).get('Genbank', ''),
+            'Synonym_RefSeq': as_mapping(genome.get('Synonym')).get('RefSeq', ''),
             'BioProject_Accn': projects,
-            'AssemblyLevel': (genome.get('Meta') or {}).get('assembly-level', ''),
-            'BuscoTotalCount': (genome.get('Busco') or {}).get('TotalCount', ''),
-            'TaxonomyCheckStatus': (genome.get('Meta') or {}).get('taxonomy-check-status', ''),
+            'AssemblyLevel': meta.get('assembly-level', ''),
+            'BuscoTotalCount': as_mapping(genome.get('Busco')).get('TotalCount', ''),
+            'TaxonomyCheckStatus': meta.get('taxonomy-check-status', ''),
             'LastMajorReleaseAccession': genome.get('LastMajorReleaseAccession', ''),
             'ChainId': genome.get('ChainId', ''),
             'RsUid': genome.get('RsUid', ''),
@@ -109,18 +155,18 @@ def parse_genomes(xml_data):
             'FtpPath_Stats_rpt': genome.get('FtpPath_Stats_rpt', ''),
             'RefSeq_category': genome.get('RefSeq_category', ''),
             'AssemblyStatusSort': genome.get('AssemblyStatusSort', ''),
-            'RepresentativeStatus': (genome.get('Meta') or {}).get('representative-status', '')
+            'RepresentativeStatus': meta.get('representative-status', '')
         }
 
-        stats = (genome.get('Meta') or {}).get('Stats') or {}
+        stats = as_mapping(meta.get('Stats'))
         stats = stats.get('Stat') or []
         if isinstance(stats, dict):
             stats = [stats]
 
         for stat in stats:
-            cat = stat.get('@category', '')
             if not isinstance(stat, dict):
                 continue
+            cat = stat.get('@category', '')
             val = stat.get('#text') or ''
             if cat and val.lower() not in ['all', 'unplaced']:
                 info[cat] = val
@@ -150,7 +196,7 @@ def fetch_ncbi_data(genus):
 
 def parse_report(report, accession):
     annotation_info = (report.get("annotation_info") or {})
-    gene_counts = (annotation_info.get("stats") or {}).get("gene_counts", {})
+    gene_counts = as_mapping(as_mapping(annotation_info.get("stats")).get("gene_counts"))
 
     assembly_info = (report.get("assembly_info") or {})
     biosample = (assembly_info.get("biosample") or {})
@@ -281,17 +327,20 @@ def export_table(table):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Export NCBI assembly metadata.")
-    parser.add_argument("genus", help="Genus name")
+    parser.add_argument("--check", action="store_true", help="Check installed dependencies offline")
+    parser.add_argument("genus", nargs="?", help="Genus name")
     parser.add_argument("--version", action="version", version="2.1")
     parser.add_argument("--max-workers", type=int, default=1,
                         help="Concurrent Datasets calls (default: 1)")
     args = parser.parse_args(argv)
-    if args.max_workers < 1 or not args.genus.strip():
+    if args.check:
+        return check_install()
+    if args.max_workers < 1 or not (args.genus or "").strip():
         parser.error("Provide a genus and a positive worker count")
     setup_logger()
-    missing = [t for t in ("esearch", "efetch", "datasets") if not shutil.which(t)]
+    missing = [t for t in REQUIRED_TOOLS if not shutil.which(t)]
     if missing:
-        logger.error("Missing from PATH: %s", ", ".join(missing))
+        logger.error("Missing from PATH: %s. Run with --check for details.", ", ".join(missing))
         return 1
     try:
         rows = fetch_ncbi_data(args.genus.strip())
@@ -304,7 +353,7 @@ def main(argv=None):
     count = (table["datasets_status"] == "missing").sum()
     if count:
         logger.warning("%s of %s rows lack enrichment. See %s", count, len(table), missing_path)
-        return 2
+        return 3
     return 0
 
 

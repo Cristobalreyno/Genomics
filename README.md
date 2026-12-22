@@ -6,14 +6,26 @@ versioned assembly accession as the key. It does not download sequence files.
 
 ## Install
 
-Use a terminal with Conda, in the directory containing this README.
+Use a terminal with Conda on Linux or macOS. From a fresh checkout, change
+into the directory containing this README. To check out the review branch:
+
+```sh
+git clone --branch review/metadata-2.1 --single-branch https://github.com/Cristobalreyno/Genomics.git
+cd Genomics
+```
+
+Create the environment once, then activate it in each new terminal:
 
 ```sh
 conda env create -f environment.yml
 conda activate get_ncbi_genomes_metadata
 python Get_NCBI_genomes_metadata_V2.py --version
-command -v esearch && command -v efetch && command -v datasets
+python Get_NCBI_genomes_metadata_V2.py --check
 ```
+
+The offline check prints the Python interpreter and command paths. If a tool is missing,
+check the active environment. For an existing installation, update it with
+`conda env update -n get_ncbi_genomes_metadata -f environment.yml` and repeat the check.
 
 The environment includes Python, pandas, xmltodict, openpyxl, Entrez Direct and
 the NCBI Datasets CLI. Package availability varies by platform. For manual setup,
@@ -67,10 +79,12 @@ value is not evidence that a feature is absent. Review the logs before analysis.
 | --- | --- |
 | 0 | Export succeeded and all reports matched |
 | 1 | Dependency, retrieval, parsing or export error. Check logs and any partial outputs. |
-| 2 | Invalid command-line arguments, or tables exported with missing reports. Check stderr. |
+| 2 | Invalid command-line arguments. |
+| 3 | Tables exported with missing reports. Check the missing metadata log. |
 
 ## Changes in 2.1
 
+- Added `--check` for offline installation diagnostics and handled escaped XML metadata.
 - Corrected dependency filenames and added Entrez Direct to the environment.
 - Replaced shell command strings with argument lists and checked subprocess calls.
 - Added support for compact XML summaries and multiple BioProject references.
