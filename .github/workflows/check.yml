@@ -1,0 +1,35 @@
+name: Check metadata fetcher
+on:
+  push:
+    branches: [review/metadata-2.1]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Create a clean environment
+        run: |
+          "$CONDA/bin/conda" env create -f environment.yml -p "$RUNNER_TEMP/fetcher"
+          echo "$RUNNER_TEMP/fetcher/bin" >> "$GITHUB_PATH"
+      - name: Check dependencies and run offline tests
+        run: |
+          python Get_NCBI_genomes_metadata_V2.py --check
+          python -m unittest discover -v
+      - name: Check NCBI connectivity with one public human reference
+        run: |
+          python - <<'PY'
+          import Get_NCBI_genomes_metadata_V2 as app
+          key = "GCF_000001405.40"
+          search = app.run_tool(["esearch", "-db", "assembly", "-query", key])
+          ids = app.run_tool(["efetch", "-format", "uid"], search).split()
+          assert len(ids) == 1 and ids[0].isdigit(), "Expected one reference"
+          xml = app.run_tool(["efetch", "-db", "assembly", "-id", ids[0], "-format", "docsum"])
+          assert app.parse_genomes(xml)[0]["AssemblyAccession"] == key
+          assert app.fetch_datasets_metadata(key)["accession"] == key
+          print("Assembly and Datasets both matched the reference.")
+          PY
