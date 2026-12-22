@@ -6,11 +6,11 @@ versioned assembly accession as the key. It does not download sequence files.
 
 ## Install
 
-Use a terminal with Conda on Linux or macOS. From a fresh checkout, change
-into the directory containing this README. To check out the review branch:
+Use a terminal with Conda on Linux or macOS. Clone the repository and enter its directory.
+If you already extracted the release archive, open its directory and skip this step.
 
 ```sh
-git clone --branch review/metadata-2.1 --single-branch https://github.com/Cristobalreyno/Genomics.git
+git clone https://github.com/Cristobalreyno/Genomics.git
 cd Genomics
 ```
 
