@@ -2,7 +2,7 @@
 """
 Improved Genomes Metadata Fetcher
 Author: Cristobal Reyno
-Version: 2.0
+Version: 2.1
 Description: Downloads and enriches genomic metadata from NCBI Assembly and Datasets, with extended retrieval while preserving previously obtained fields.
 """
 
@@ -16,14 +16,16 @@ import os
 import sys
 import shutil
 import argparse
-import multiprocessing
-from datetime import datetime
+from pathlib import Path
+from xml.etree import ElementTree as ET
 
 logger = logging.getLogger(__name__)
 
 def setup_logger():
     logger.setLevel(logging.INFO)
-    logger.handlers.clear()
+    for handler in logger.handlers[:]:
+        logger.removeHandler(handler)
+        handler.close()
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
 
     console_handler = logging.StreamHandler()
@@ -49,75 +51,32 @@ def get_unique_filename(filename):
     return new_filename
 
 
-def check_dependencies():
-    for tool in ['esearch', 'efetch', 'datasets']:
-        if shutil.which(tool) is None:
-            logger.error(f"La herramienta '{tool}' no está instalada o no está en el PATH.")
-            sys.exit(1)
-
-
-def fetch_ncbi_data(genus):
-    try:
-        logger.info("Obteniendo lista de IDs desde NCBI...")
-        search_cmd = f'esearch -db assembly -query "{genus}[Organism]" | efetch -format uid'
-        result = subprocess.run(search_cmd, shell=True, capture_output=True, text=True, check=True)
-        ids = result.stdout.strip().splitlines()
-        if not ids:
-            logger.error("No se encontraron IDs para el género.")
-            return None
-
-        logger.info(f"{len(ids)} genomas encontrados. Descargando metadatos...")
-        all_summaries = []
-        for i in range(0, len(ids), 200):
-            batch = ",".join(ids[i:i+200])
-            cmd = f'efetch -db assembly -id {batch} -format docsum'
-            result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
-            raw_block = result.stdout.strip()
-
-            summaries = []
-            in_summary = False
-            current = []
-            for line in raw_block.splitlines():
-                if "<DocumentSummary>" in line:
-                    in_summary = True
-                    current = [line]
-                elif "</DocumentSummary>" in line:
-                    current.append(line)
-                    summaries.append("\n".join(current))
-                    in_summary = False
-                elif in_summary:
-                    current.append(line)
-
-            all_summaries.extend(summaries)
-
-        if not all_summaries:
-            logger.error("No se extrajo ninguna entrada DocumentSummary.")
-            return None
-
-        header = '<?xml version="1.0" encoding="UTF-8" ?>\n<!DOCTYPE DocumentSummarySet>\n<DocumentSummarySet status="OK">'
-        return header + "\n" + "\n".join(all_summaries) + "\n</DocumentSummarySet>"
-
-    except subprocess.CalledProcessError as e:
-        logger.error("Error en esearch/efetch: %s", e)
-        return None
+def run_tool(args, stdin=None):
+    return subprocess.run(
+        args, input=stdin, capture_output=True, text=True, check=True, timeout=180
+    ).stdout
 
 
 def parse_genomes(xml_data):
+    """Read single, wrapped or concatenated EDirect summaries."""
     try:
-        data = xmltodict.parse(xml_data)
-        genomes = data['DocumentSummarySet']['DocumentSummary']
-        if isinstance(genomes, dict):
-            genomes = [genomes]
-    except Exception as e:
-        logger.error("Error al parsear XML: %s", e)
-        with open("error_debug_output.xml", "w", encoding="utf-8") as f:
-            f.write(xml_data)
-        return None
-
+        root = ET.fromstring(xml_data)
+    except ET.ParseError:
+        root = ET.fromstring("<batch>" + xml_data + "</batch>")
+    if root.find(".//ERROR") is not None:
+        raise ValueError("NCBI reported an error in the summary batch")
     genomes_data = []
-    for genome in genomes:
+    for node in root.iter("DocumentSummary"):
+        genome = xmltodict.parse(ET.tostring(node))["DocumentSummary"]
+        if not genome or not (genome.get("AssemblyAccession") or "").strip():
+            raise ValueError("Missing assembly accession")
+        project_list = (genome.get("GB_BioProjects") or {}).get("Bioproj") or []
+        if isinstance(project_list, dict):
+            project_list = [project_list]
+        projects = ";".join(p["BioprojectAccn"] for p in project_list
+                            if isinstance(p, dict) and p.get("BioprojectAccn"))
         info = {
-            'ID': genome.get('Id', ''),
+            'ID': genome.get('Id') or genome.get('@uid', ''),
             'AssemblyAccession': genome.get('AssemblyAccession', ''),
             'AssemblyName': genome.get('AssemblyName', ''),
             'Organism': genome.get('Organism', ''),
@@ -133,12 +92,12 @@ def parse_genomes(xml_data):
             'BioSampleAccn': genome.get('BioSampleAccn', ''),
             'FtpPath_GenBank': genome.get('FtpPath_GenBank', ''),
             'FtpPath_RefSeq': genome.get('FtpPath_RefSeq', ''),
-            'Synonym_Genbank': genome.get('Synonym', {}).get('Genbank', ''),
-            'Synonym_RefSeq': genome.get('Synonym', {}).get('RefSeq', ''),
-            'BioProject_Accn': genome.get('GB_BioProjects', {}).get('Bioproj', {}).get('BioprojectAccn', ''),
-            'AssemblyLevel': genome.get('Meta', {}).get('assembly-level', ''),
-            'BuscoTotalCount': genome.get('Busco', {}).get('TotalCount', ''),
-            'TaxonomyCheckStatus': genome.get('Meta', {}).get('taxonomy-check-status', ''),
+            'Synonym_Genbank': (genome.get('Synonym') or {}).get('Genbank', ''),
+            'Synonym_RefSeq': (genome.get('Synonym') or {}).get('RefSeq', ''),
+            'BioProject_Accn': projects,
+            'AssemblyLevel': (genome.get('Meta') or {}).get('assembly-level', ''),
+            'BuscoTotalCount': (genome.get('Busco') or {}).get('TotalCount', ''),
+            'TaxonomyCheckStatus': (genome.get('Meta') or {}).get('taxonomy-check-status', ''),
             'LastMajorReleaseAccession': genome.get('LastMajorReleaseAccession', ''),
             'ChainId': genome.get('ChainId', ''),
             'RsUid': genome.get('RsUid', ''),
@@ -150,192 +109,204 @@ def parse_genomes(xml_data):
             'FtpPath_Stats_rpt': genome.get('FtpPath_Stats_rpt', ''),
             'RefSeq_category': genome.get('RefSeq_category', ''),
             'AssemblyStatusSort': genome.get('AssemblyStatusSort', ''),
-            'RepresentativeStatus': genome.get('Meta', {}).get('representative-status', '')
+            'RepresentativeStatus': (genome.get('Meta') or {}).get('representative-status', '')
         }
 
-        stats = genome.get('Meta', {}).get('Stats', {}).get('Stat', [])
+        stats = (genome.get('Meta') or {}).get('Stats') or {}
+        stats = stats.get('Stat') or []
         if isinstance(stats, dict):
             stats = [stats]
 
         for stat in stats:
             cat = stat.get('@category', '')
-            val = stat.get('#text', '')
+            if not isinstance(stat, dict):
+                continue
+            val = stat.get('#text') or ''
             if cat and val.lower() not in ['all', 'unplaced']:
                 info[cat] = val
 
         genomes_data.append(info)
+    if not genomes_data:
+        raise ValueError("No DocumentSummary records")
     return genomes_data
 
 
-def fetch_datasets_metadata(accession, missing_log_path):
-    cmd = f"datasets summary genome accession {accession}"
-    try:
-        result = subprocess.run(cmd, shell=True, capture_output=True, text=True, check=True)
-        json_data = json.loads(result.stdout)
-
-        reports = json_data.get("reports", [])
-        if not reports or not isinstance(reports, list):
-            raise ValueError(f"JSON vacío o inválido para accession '{accession}'")
-
-        report = reports[0]
-        annotation_info = report.get("annotation_info", {})
-        gene_counts = annotation_info.get("stats", {}).get("gene_counts", {})
-
-        assembly_info = report.get("assembly_info", {})
-        biosample = assembly_info.get("biosample", {})
-        attributes = {attr.get("name"): attr.get("value") for attr in biosample.get("attributes", [])}
-
-        assembly_stats = report.get("assembly_stats", {})
-        ani = report.get("average_nucleotide_identity", {})
-        checkm = report.get("checkm_info", {})
-        sample_ids_list = biosample.get("sample_ids", [])
-
-        return {
-            "accession": accession,
-            # Original fields
-            "annotation_method": annotation_info.get("method") or annotation_info.get("name"),
-            "annotation_provider": annotation_info.get("provider"),
-            "annotation_release_date": annotation_info.get("release_date"),
-            "pipeline": annotation_info.get("pipeline"),
-            "non_coding": gene_counts.get("non_coding"),
-            "protein_coding": gene_counts.get("protein_coding"),
-            "pseudogene": gene_counts.get("pseudogene"),
-            "total_genes": gene_counts.get("total"),
-            "assembly_method": assembly_info.get("assembly_method"),
-            "sequencing_tech": assembly_info.get("sequencing_tech"),
-            "gc_percent": assembly_stats.get("gc_percent"),
-            "completeness": checkm.get("completeness"),
-            "isolation_source": attributes.get("isolation_source"),
-            "host": attributes.get("host"),
-            "geo_loc_name": attributes.get("geo_loc_name"),
-            "collected_by": attributes.get("collected_by"),
-            "collection_date": attributes.get("collection_date"),
-            "environmental_medium": attributes.get("environmental_medium"),
-            # Nuevos campos del JSON de ejemplo
-            "ds_assembly_level": assembly_info.get("assembly_level"),
-            "ds_assembly_name": assembly_info.get("assembly_name"),
-            "ds_assembly_status": assembly_info.get("assembly_status"),
-            "ds_assembly_type": assembly_info.get("assembly_type"),
-            "ds_bioproject_accession": assembly_info.get("bioproject_accession"),
-            "ds_refseq_category": assembly_info.get("refseq_category"),
-            "ds_assembly_release_date": assembly_info.get("release_date"),
-            "ds_assembly_submitter": assembly_info.get("submitter"),
-            "ds_biosample_accession": biosample.get("accession"),
-            "ds_biosample_description": biosample.get("description", {}).get("title"),
-            "ds_biosample_organism_name": biosample.get("description", {}).get("organism", {}).get("organism_name"),
-            "ds_biosample_tax_id": biosample.get("description", {}).get("organism", {}).get("tax_id"),
-            "ds_biosample_last_updated": biosample.get("last_updated"),
-            "ds_biosample_package": biosample.get("package"),
-            "ds_biosample_publication_date": biosample.get("publication_date"),
-            "ds_biosample_strain": biosample.get("strain"),
-            "ds_biosample_submission_date": biosample.get("submission_date"),
-            "ds_sample_ids": ";".join([f"{item.get('label', item.get('db'))}:{item.get('value')}" for item in sample_ids_list]),
-            "ds_contig_l50": assembly_stats.get("contig_l50"),
-            "ds_contig_n50": assembly_stats.get("contig_n50"),
-            "ds_gc_count": assembly_stats.get("gc_count"),
-            "ds_number_of_contigs": assembly_stats.get("number_of_contigs"),
-            "ds_number_of_scaffolds": assembly_stats.get("number_of_scaffolds"),
-            "ds_scaffold_l50": assembly_stats.get("scaffold_l50"),
-            "ds_scaffold_n50": assembly_stats.get("scaffold_n50"),
-            "ds_total_number_of_chromosomes": assembly_stats.get("total_number_of_chromosomes"),
-            "ds_total_sequence_length": assembly_stats.get("total_sequence_length"),
-            "ds_total_ungapped_length": assembly_stats.get("total_ungapped_length"),
-            "ds_ani_best": ani.get("best_ani_match", {}).get("ani"),
-            "ds_ani_best_assembly": ani.get("best_ani_match", {}).get("assembly"),
-            "ds_match_status": ani.get("match_status"),
-            "ds_submitted_organism": ani.get("submitted_organism"),
-            "ds_taxonomy_check_status": ani.get("taxonomy_check_status"),
-            "ds_checkm_marker_set": checkm.get("checkm_marker_set"),
-            "ds_checkm_version": checkm.get("checkm_version"),
-            "ds_contamination": checkm.get("contamination"),
-            "ds_completeness_percentile": checkm.get("completeness_percentile"),
-            "ds_paired_accession": report.get("paired_accession"),
-            "ds_source_database": report.get("source_database"),
-        }
-
-    except Exception as e:
-        logger.error("Fallo en metadata de '%s': %s", accession, e)
-        with open(missing_log_path, "a") as f:
-            f.write(f"{accession} - {str(e)}\n")
-        return None
+def fetch_ncbi_data(genus):
+    query = run_tool(["esearch", "-db", "assembly", "-query", genus + "[Organism]"])
+    ids = run_tool(["efetch", "-format", "uid"], query).split()
+    if not ids or not all(uid.isdigit() for uid in ids):
+        raise ValueError("No valid assembly IDs returned")
+    rows = []
+    for start in range(0, len(ids), 200):
+        batch = ids[start:start + 200]
+        xml = run_tool(["efetch", "-db", "assembly", "-id", ",".join(batch),
+                        "-format", "docsum"])
+        parsed = parse_genomes(xml)
+        if len(parsed) != len(batch):
+            raise ValueError("Incomplete summary batch; no new table exported")
+        rows.extend(parsed)
+    return rows
 
 
-def main():
-    total_failed = 0
-    parser = argparse.ArgumentParser(description="Descarga y parsea metadatos de genomas bacterianos.")
-    parser.add_argument("genus", help="Nombre del género (ej: Pantoea)")
-    parser.add_argument("--max-workers", type=int, help="Número de hilos (por defecto: núcleos de CPU)")
+def parse_report(report, accession):
+    annotation_info = (report.get("annotation_info") or {})
+    gene_counts = (annotation_info.get("stats") or {}).get("gene_counts", {})
 
-    args = parser.parse_args()
-    genus = args.genus
-    max_workers = args.max_workers or multiprocessing.cpu_count()
+    assembly_info = (report.get("assembly_info") or {})
+    biosample = (assembly_info.get("biosample") or {})
+    attributes = {attr.get("name"): attr.get("value") for attr in (biosample.get("attributes") or []) if isinstance(attr, dict)}
 
-    global logger
-    logger, log_file = setup_logger()
-    check_dependencies()
+    assembly_stats = (report.get("assembly_stats") or {})
+    ani = (report.get("average_nucleotide_identity") or {})
+    checkm = (report.get("checkm_info") or {})
+    sample_ids_list = biosample.get("sample_ids") or []
 
-    logger.info(f"Procesando género: {genus}")
-    xml_data = fetch_ncbi_data(genus)
-    if not xml_data:
-        sys.exit(1)
+    return {
+        "accession": accession,
+        # Original fields
+        "annotation_method": annotation_info.get("method") or annotation_info.get("name"),
+        "annotation_provider": annotation_info.get("provider"),
+        "annotation_release_date": annotation_info.get("release_date"),
+        "pipeline": annotation_info.get("pipeline"),
+        "non_coding": gene_counts.get("non_coding"),
+        "protein_coding": gene_counts.get("protein_coding"),
+        "pseudogene": gene_counts.get("pseudogene"),
+        "total_genes": gene_counts.get("total"),
+        "assembly_method": assembly_info.get("assembly_method"),
+        "sequencing_tech": assembly_info.get("sequencing_tech"),
+        "gc_percent": assembly_stats.get("gc_percent"),
+        "completeness": checkm.get("completeness"),
+        "isolation_source": attributes.get("isolation_source"),
+        "host": attributes.get("host"),
+        "geo_loc_name": attributes.get("geo_loc_name"),
+        "collected_by": attributes.get("collected_by"),
+        "collection_date": attributes.get("collection_date"),
+        "environmental_medium": attributes.get("environmental_medium"),
+        # Additional Datasets fields
+        "ds_assembly_level": assembly_info.get("assembly_level"),
+        "ds_assembly_name": assembly_info.get("assembly_name"),
+        "ds_assembly_status": assembly_info.get("assembly_status"),
+        "ds_assembly_type": assembly_info.get("assembly_type"),
+        "ds_bioproject_accession": assembly_info.get("bioproject_accession"),
+        "ds_refseq_category": assembly_info.get("refseq_category"),
+        "ds_assembly_release_date": assembly_info.get("release_date"),
+        "ds_assembly_submitter": assembly_info.get("submitter"),
+        "ds_biosample_accession": biosample.get("accession"),
+        "ds_biosample_description": (biosample.get("description") or {}).get("title"),
+        "ds_biosample_organism_name": (biosample.get("description") or {}).get("organism", {}).get("organism_name"),
+        "ds_biosample_tax_id": (biosample.get("description") or {}).get("organism", {}).get("tax_id"),
+        "ds_biosample_last_updated": biosample.get("last_updated"),
+        "ds_biosample_package": biosample.get("package"),
+        "ds_biosample_publication_date": biosample.get("publication_date"),
+        "ds_biosample_strain": biosample.get("strain"),
+        "ds_biosample_submission_date": biosample.get("submission_date"),
+        "ds_sample_ids": ";".join([f"{item.get('label', item.get('db'))}:{item.get('value')}" for item in sample_ids_list]),
+        "ds_contig_l50": assembly_stats.get("contig_l50"),
+        "ds_contig_n50": assembly_stats.get("contig_n50"),
+        "ds_gc_count": assembly_stats.get("gc_count"),
+        "ds_number_of_contigs": assembly_stats.get("number_of_contigs"),
+        "ds_number_of_scaffolds": assembly_stats.get("number_of_scaffolds"),
+        "ds_scaffold_l50": assembly_stats.get("scaffold_l50"),
+        "ds_scaffold_n50": assembly_stats.get("scaffold_n50"),
+        "ds_total_number_of_chromosomes": assembly_stats.get("total_number_of_chromosomes"),
+        "ds_total_sequence_length": assembly_stats.get("total_sequence_length"),
+        "ds_total_ungapped_length": assembly_stats.get("total_ungapped_length"),
+        "ds_ani_best": (ani.get("best_ani_match") or {}).get("ani"),
+        "ds_ani_best_assembly": (ani.get("best_ani_match") or {}).get("assembly"),
+        "ds_match_status": ani.get("match_status"),
+        "ds_submitted_organism": ani.get("submitted_organism"),
+        "ds_taxonomy_check_status": ani.get("taxonomy_check_status"),
+        "ds_checkm_marker_set": checkm.get("checkm_marker_set"),
+        "ds_checkm_version": checkm.get("checkm_version"),
+        "ds_contamination": checkm.get("contamination"),
+        "ds_completeness_percentile": checkm.get("completeness_percentile"),
+        "ds_paired_accession": report.get("paired_accession"),
+        "ds_source_database": report.get("source_database"),
+    }
 
-    genomes_data = parse_genomes(xml_data)
-    if genomes_data is None:
-        sys.exit(1)
 
-    df_full = pd.DataFrame(genomes_data).dropna(subset=["AssemblyAccession"])
-    logger.info("Genomas parseados: %d", len(df_full))
+def fetch_datasets_metadata(accession):
+    raw = run_tool(["datasets", "summary", "genome", "accession", accession])
+    reports = json.loads(raw).get("reports") or []
+    for report in reports:
+        if isinstance(report, dict) and report.get("accession") == accession:
+            return parse_report(report, accession)
+    raise ValueError("No matching report")
 
-    missing_log_path = get_unique_filename("missing_metadata.log")
 
-    extra_metadata = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
-        futures = {
-            executor.submit(fetch_datasets_metadata, row["AssemblyAccession"], missing_log_path): row["AssemblyAccession"]
-            for _, row in df_full.iterrows()
-        }
-        for i, future in enumerate(concurrent.futures.as_completed(futures), 1):
-            acc = futures[future]
+def enrich(rows, workers, missing_path):
+    """Fetch each accession once and preserve source order and row count."""
+    keys = list(dict.fromkeys(row["AssemblyAccession"] for row in rows))
+    extra = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        jobs = {pool.submit(fetch_datasets_metadata, key): key for key in keys}
+        for job in concurrent.futures.as_completed(jobs):
+            key = jobs[job]
             try:
-                result = future.result()
-                if result:
-                    extra_metadata.append(result)
-                    logger.info("%d/%d: %s procesado", i, len(futures), acc)
-                else:
-                    logger.warning("%d/%d: %s sin metadata extra", i, len(futures), acc)
-                    total_failed += 1
-            except Exception as e:
-                logger.error("Error procesando %s: %s", acc, e)
-                with open(missing_log_path, "a") as f:
-                    f.write(f"{acc} - {str(e)}\n")
-                total_failed += 1
+                extra[key] = job.result()
+            except (ValueError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
+                logger.error("%s: %s", key, exc)
+                with open(missing_path, "a", encoding="utf-8") as log:
+                    log.write(f"{key}: {exc}\\n")
+    blank = dict.fromkeys(parse_report({}, ""))
+    output = []
+    for row in rows:
+        key = row["AssemblyAccession"]
+        item = {**row, **extra.get(key, blank)}
+        item.pop("accession")
+        item["datasets_status"] = "ok" if key in extra else "missing"
+        output.append(item)
+    return pd.DataFrame(output)
 
-    df_extra = pd.DataFrame(extra_metadata)
-    df_merged = pd.merge(df_full, df_extra, left_on="AssemblyAccession", right_on="accession", how="left")
-    df_merged.drop(columns=["accession"], inplace=True)
 
-    missing_count = df_merged["gc_percent"].isna().sum()
-    logger.warning("Genomas sin metadata completa tras merge: %d", missing_count)
-
-    output_csv = get_unique_filename("genomes_metadata.csv")
-    df_merged.to_csv(output_csv, index=False)
-    logger.info("Archivo CSV exportado: %s", output_csv)
-
+def export_table(table):
+    index = 0
+    while True:
+        stem = "genomes_metadata" + (f"_{index}" if index else "")
+        csv_path, xlsx_path = Path(stem + ".csv"), Path(stem + ".xlsx")
+        if not csv_path.exists() and not xlsx_path.exists():
+            break
+        index += 1
+    table.to_csv(csv_path, mode="x", index=False)
+    logger.info("Saved %s", csv_path)
     try:
-        df_merged.to_excel(output_csv.replace(".csv", ".xlsx"), index=False)
+        import openpyxl
     except ImportError:
-        logger.warning("openpyxl no instalado. Solo se generó CSV.")
+        logger.warning("Excel output skipped: openpyxl is unavailable")
+        return
+    with xlsx_path.open("xb") as stream:
+        table.to_excel(stream, engine="openpyxl", index=False)
+    logger.info("Saved %s", xlsx_path)
 
-    completitud = (len(df_extra) / len(df_full)) * 100
-    logger.info("Porcentaje de genomas con metadata extra: %.2f%%", completitud)
 
-    if total_failed > 0:
-        logger.info("Total de accesiones sin metadata enriquecida: %d. Ver archivo: %s", total_failed, missing_log_path)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Export NCBI assembly metadata.")
+    parser.add_argument("genus", help="Genus name")
+    parser.add_argument("--version", action="version", version="2.1")
+    parser.add_argument("--max-workers", type=int, default=1,
+                        help="Concurrent Datasets calls (default: 1)")
+    args = parser.parse_args(argv)
+    if args.max_workers < 1 or not args.genus.strip():
+        parser.error("Provide a genus and a positive worker count")
+    setup_logger()
+    missing = [t for t in ("esearch", "efetch", "datasets") if not shutil.which(t)]
+    if missing:
+        logger.error("Missing from PATH: %s", ", ".join(missing))
+        return 1
+    try:
+        rows = fetch_ncbi_data(args.genus.strip())
+        missing_path = get_unique_filename("missing_metadata.log")
+        table = enrich(rows, args.max_workers, missing_path)
+        export_table(table)
+    except (OSError, ValueError, ET.ParseError, subprocess.SubprocessError) as exc:
+        logger.error("%s", exc)
+        return 1
+    count = (table["datasets_status"] == "missing").sum()
+    if count:
+        logger.warning("%s of %s rows lack enrichment. See %s", count, len(table), missing_path)
+        return 2
+    return 0
+
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("\n[INFO] Proceso interrumpido por el usuario.")
-        sys.exit(1)
-
+    sys.exit(main())

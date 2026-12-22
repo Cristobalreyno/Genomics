@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.DS_Store
+/genomes_metadata*.csv
+/genomes_metadata*.xlsx
+/error_log*.txt
+/missing_metadata*.log
+/error_debug_output.xml
