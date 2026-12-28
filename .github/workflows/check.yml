@@ -1,7 +1,10 @@
 name: Check metadata fetcher
 on:
   push:
-    branches: [review/metadata-2.1]
+    branches: [main, review/metadata-2.1]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -21,6 +24,7 @@ jobs:
           python Get_NCBI_genomes_metadata_V2.py --check
           python -m unittest discover -v
       - name: Check NCBI connectivity with one public human reference
+        if: github.event_name == 'workflow_dispatch'
         run: |
           python - <<'PY'
           import Get_NCBI_genomes_metadata_V2 as app
