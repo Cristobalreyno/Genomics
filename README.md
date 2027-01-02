@@ -2,7 +2,8 @@
 
 A Python command-line tool for exporting public NCBI assembly metadata to CSV and Excel.
 It combines Assembly summaries from Entrez Direct with Datasets reports, using the
-versioned assembly accession as the key. It does not download sequence files.
+versioned assembly accession as the key. The metadata command does not download sequence files.
+An optional second command downloads selected assemblies.
 
 ## Install
 
@@ -58,6 +59,26 @@ The input is a genus name. The query uses the NCBI Organism field. The tool
 requests a report for each unique accession. Large queries may take time.
 The default is one worker. Use `--max-workers` responsibly and follow NCBI
 usage policies. Each external command has a 180-second timeout.
+
+## Optional second step: download selected assemblies
+
+Save a CSV copy with only the rows you want, retaining the `AssemblyAccession`
+header and version suffixes. Every row counts, even rows marked `missing`
+or hidden by spreadsheet filters. Preview the unique accessions offline first.
+
+```sh
+python download_genomes.py selection.csv
+python download_genomes.py selection.csv --download genomes.zip
+```
+
+The second command sends only the selected public accession IDs to NCBI
+Datasets, not the CSV or local sequences. It requires the Datasets CLI in
+the environment above. Use small selections and allow space for the entire
+ZIP. The archive includes genomic FASTA files under `ncbi_dataset/data/`.
+Before publishing the ZIP, the script checks its integrity and compares the
+FASTA accession versions with your selection. An incomplete or mismatched
+package fails without replacing existing files. Use an existing destination
+directory on a filesystem supporting hard links. No extraction is performed.
 
 ## Interpret the output
 

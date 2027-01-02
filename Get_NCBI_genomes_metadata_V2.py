@@ -2,7 +2,7 @@
 """
 Improved Genomes Metadata Fetcher
 Author: Cristobal Reyno
-Version: 2.1
+Version: 2.2
 Description: Downloads and enriches genomic metadata from NCBI Assembly and Datasets, with extended retrieval while preserving previously obtained fields.
 """
 
@@ -329,7 +329,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Export NCBI assembly metadata.")
     parser.add_argument("--check", action="store_true", help="Check installed dependencies offline")
     parser.add_argument("genus", nargs="?", help="Genus name")
-    parser.add_argument("--version", action="version", version="2.1")
+    parser.add_argument("--version", action="version", version="2.2")
     parser.add_argument("--max-workers", type=int, default=1,
                         help="Concurrent Datasets calls (default: 1)")
     args = parser.parse_args(argv)
